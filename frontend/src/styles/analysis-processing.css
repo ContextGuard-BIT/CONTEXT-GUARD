@@ -1,0 +1,10 @@
+.analysis-processing { display: grid; gap: .45rem; }
+.analysis-progress { height: .35rem; border-radius: 100vw; overflow: hidden; background: var(--line); }
+.analysis-progress > span { display: block; height: 100%; width: 36%; border-radius: inherit; background: var(--accent); animation: analysis-progress-scan 1.45s ease-in-out infinite alternate; }
+@keyframes analysis-progress-scan {
+  from { transform: translateX(-35%); }
+  to { transform: translateX(215%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .analysis-progress > span { animation: none; }
+}
