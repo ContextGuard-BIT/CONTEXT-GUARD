@@ -4,7 +4,7 @@ from io import BytesIO
 from os import getenv
 from subprocess import CalledProcessError, TimeoutExpired, run
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from backend.config import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, OCR_TIMEOUT_SECONDS
 
@@ -25,8 +25,15 @@ def extract_text(data: bytes) -> str:
                 raise OcrError(413, "The image exceeds the 12 megapixel limit.")
             if getattr(image, "is_animated", False):
                 raise OcrError(415, "Upload a single-frame screenshot.")
+            oriented = ImageOps.exif_transpose(image)
             clean_image = BytesIO()
-            image.convert("RGB").save(clean_image, format="PNG")
+            if "A" in oriented.getbands() or "transparency" in oriented.info:
+                rgba = oriented.convert("RGBA")
+                rgb = Image.new("RGB", rgba.size, "white")
+                rgb.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                rgb = oriented.convert("RGB")
+            rgb.save(clean_image, format="PNG")
     except Image.DecompressionBombError as error:
         raise OcrError(413, "The image exceeds the pixel limit.") from error
     except (UnidentifiedImageError, OSError, ValueError) as error:

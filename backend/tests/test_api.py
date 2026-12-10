@@ -1,44 +1,12 @@
-from io import BytesIO
 from subprocess import CompletedProcess, TimeoutExpired
 from sys import modules
 from types import ModuleType
 
 import pytest
-from fastapi.testclient import TestClient
-from PIL import Image
-from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
-from sqlalchemy.orm import sessionmaker
 
-from backend.analysis import DEMO_CLAIM, DEMO_PASSAGE, load_adapter
+from backend.analysis import DEMO_CLAIM, DEMO_PASSAGE
 from backend.config import MAX_IMAGE_BYTES
-from backend.database import db as database
-from backend.main import app
 from backend.modules import ocr
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    url = URL.create("sqlite", database=str(tmp_path / "history.sqlite3"))
-    engine = create_engine(url)
-    monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
-    monkeypatch.delenv("CONTEXTGUARD_ANALYZER", raising=False)
-    monkeypatch.delenv("CONTEXTGUARD_RETRIEVER", raising=False)
-
-    try:
-        with TestClient(app) as test_client:
-            yield test_client
-    finally:
-        engine.dispose()
-        load_adapter.cache_clear()
-
-
-@pytest.fixture
-def screenshot():
-    with BytesIO() as data:
-        Image.new("RGB", (24, 12), "white").save(data, "PNG")
-        return {"image": ("example.png", data.getvalue(), "image/png")}
 
 
 def test_health_returns_server_status(client):
@@ -76,7 +44,6 @@ def test_inconclusive_response_has_no_label(client, payload):
     {"claim": "   "},
     {"source_passage": DEMO_PASSAGE},
     {"claim": 8, "source_passage": DEMO_PASSAGE},
-    {"claim": DEMO_CLAIM, "source_passage": " "},
 ])
 def test_invalid_text_does_not_write_history(client, payload):
     assert client.post("/api/analyze/text", json=payload).status_code == 422
