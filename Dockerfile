@@ -1,22 +1,16 @@
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 WORKDIR /app
-
-# System deps
-RUN apt-get update && apt-get install -y \
-    libgl1-mesa-glx \
-    libglib2.0-0 \
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
-# Python deps
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-RUN python -m spacy download en_core_web_sm
-
-# Copy source
+COPY backend/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt 'psycopg2-binary>=2.9,<3'
 COPY backend/ ./backend/
-COPY .env .env
 
+RUN mkdir -p /data && chown 10001 /data
+ENV DATABASE_URL=sqlite:////data/contextguard.sqlite3
+USER 10001
 EXPOSE 8000
-
 CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
