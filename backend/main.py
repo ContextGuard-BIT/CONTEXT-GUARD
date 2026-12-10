@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import (
@@ -212,13 +212,39 @@ def analyze(request: AnalyzeRequest, db: Database, owner: RequestOwner) -> Analy
     return analyze_and_save(request, request.claim, db, owner)
 
 
+async def validate_image_source(
+    request: Request,
+    source_passage: Annotated[str | None, Form()] = None,
+    source_url: Annotated[str | None, Form()] = None,
+) -> SourceInput:
+    # FastAPI has already parsed the multipart body. Scalar parameters alone
+    # would silently discard extra fields and all but one repeated value.
+    form = await request.form()
+    for name in form:
+        if name not in {"image", "source_passage", "source_url"}:
+            problem = {"type": "extra_forbidden", "msg": "Unexpected form field."}
+        elif len(form.getlist(name)) > 1:
+            problem = {"type": "value_error", "msg": "Send this field only once."}
+        else:
+            continue
+        raise RequestValidationError([{**problem, "loc": ("body", name)}])
+
+    try:
+        return SourceInput(source_passage=source_passage, source_url=source_url)
+    except ValidationError as error:
+        errors = [
+            {"type": item["type"], "loc": ("body", *item["loc"]), "msg": item["msg"]}
+            for item in error.errors()
+        ]
+        raise RequestValidationError(errors) from error
+
+
 @app.post("/api/analyze/image")
 def analyze_image(
     image: UploadFile,
     db: Database,
     owner: RequestOwner,
-    source_passage: Annotated[str | None, Form()] = None,
-    source_url: Annotated[str | None, Form()] = None,
+    source: Annotated[SourceInput, Depends(validate_image_source)],
 ) -> ImageAnalyzeResponse:
     try:
         claim = extract_text(image.file.read(MAX_IMAGE_BYTES + 1))
@@ -227,17 +253,9 @@ def analyze_image(
     finally:
         image.file.close()
 
-    try:
-        request = SourceInput(source_passage=source_passage, source_url=source_url)
-    except ValidationError as error:
-        errors = [
-            {"type": item["type"], "loc": ("body", *item["loc"]), "msg": item["msg"]}
-            for item in error.errors()
-        ]
-        raise RequestValidationError(errors) from error
     if len(claim) > MAX_SOURCE_CHARS:
         raise HTTPException(status_code=422, detail="Crop the screenshot to one short claim.")
-    result = analyze_and_save(request, claim, db, owner)
+    result = analyze_and_save(source, claim, db, owner)
     extracted = result.structured_claim.claim if result.structured_claim is not None else claim
     return ImageAnalyzeResponse(extracted_claim=extracted, **result.model_dump())
 

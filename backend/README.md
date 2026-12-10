@@ -53,7 +53,7 @@ A failed fetch, malformed provider response, or invalid highlight does not write
 
 ## Storage, testing, and Docker
 
-Local history lives in the Git-ignored `backend/database/contextguard.sqlite3` file. `DATABASE_URL` selects another database. Startup upgrades past schemas without discarding history. For shared use, set `CONTEXTGUARD_API_TOKENS` to a server-side JSON mapping of user IDs to unique bearer tokens. Each caller sees their own records. Use anonymous mode on localhost.
+Local history lives in the Git-ignored `backend/database/contextguard.sqlite3` file. `DATABASE_URL` selects another database. With the `psycopg2-binary` PostgreSQL driver, use the `postgresql+psycopg2://` scheme for both `DATABASE_URL` and `CONTEXTGUARD_TEST_POSTGRES_URL`. Startup upgrades past schemas without discarding history. For shared use, set `CONTEXTGUARD_API_TOKENS` to a server-side JSON mapping of user IDs to unique bearer tokens. Each caller sees their own records. Use anonymous mode on localhost.
 
 `docker compose up --build` starts an API with OCR and a persistent PostgreSQL volume. The container build includes the teammate directories. Their runtime packages can be declared in `ml_nlp/requirements.txt` and `data_retrieval/requirements.txt`. Compose forwards the integration and authentication settings.
 

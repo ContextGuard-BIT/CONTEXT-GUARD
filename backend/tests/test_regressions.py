@@ -91,6 +91,33 @@ def test_invalid_text_requests_are_rejected_without_a_row(client, payload):
     assert client.get(HISTORY).json() == []
 
 
+@pytest.mark.parametrize(("fields", "bad_field"), [
+    ([("source_url", "invalid URL")], "source_url"),
+    ([("source_passage", "x" * 30_001)], "source_passage"),
+    ([("sourcePassage", DEMO_PASSAGE)], "sourcePassage"),
+    ([("source_url", URL_OF_SOURCE), ("source_url", URL_OF_SOURCE)], "source_url"),
+    ([("image", None)], "image"),
+])
+def test_image_reports_field_errors_before_ocr(client, screenshot, monkeypatch, fields, bad_field):
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(True)
+        raise FileNotFoundError
+
+    monkeypatch.setattr(ocr, "run", unavailable)
+    parts = [("image", screenshot["image"])]
+    for name, value in fields:
+        parts.append((name, screenshot["image"] if name == "image" else (None, value)))
+    response = client.post(IMAGE, files=parts, headers={"Origin": "http://localhost:5173"})
+
+    assert response.status_code == 422
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert ["body", bad_field] in [error["loc"] for error in response.json()["detail"]]
+    assert calls == []
+    assert client.get(HISTORY).json() == []
+
+
 def test_invalid_content_and_missing_upload(client):
     assert client.post(TEXT, content="{", headers={"Content-Type": "application/json"}).status_code == 422
     assert client.post(TEXT, content="claim", headers={"Content-Type": "text/plain"}).status_code == 422
