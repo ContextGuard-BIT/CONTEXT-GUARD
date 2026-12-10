@@ -1,16 +1,25 @@
-version: "3.9"
-
 services:
   backend:
     build: .
     ports:
-      - "8000:8000"
-    env_file:
-      - .env
-    volumes:
-      - ./backend/models:/app/backend/models
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://contextguard:contextguard@db:5432/contextguard
+      CONTEXTGUARD_ANALYZER: ${CONTEXTGUARD_ANALYZER:-}
+      CONTEXTGUARD_MULTI_ANALYZER: ${CONTEXTGUARD_MULTI_ANALYZER:-}
+      CONTEXTGUARD_RETRIEVER: ${CONTEXTGUARD_RETRIEVER:-}
+      CONTEXTGUARD_CLAIM_EXTRACTOR: ${CONTEXTGUARD_CLAIM_EXTRACTOR:-}
+      CONTEXTGUARD_ADAPTER_TIMEOUT_SECONDS: ${CONTEXTGUARD_ADAPTER_TIMEOUT_SECONDS:-30}
+      CONTEXTGUARD_API_TOKENS: "${CONTEXTGUARD_API_TOKENS:-}"
+      CONTEXTGUARD_CORS_ORIGINS: "${CONTEXTGUARD_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   db:
     image: postgres:15
@@ -18,8 +27,11 @@ services:
       POSTGRES_USER: contextguard
       POSTGRES_PASSWORD: contextguard
       POSTGRES_DB: contextguard
-    ports:
-      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "contextguard", "-d", "contextguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     volumes:
       - pgdata:/var/lib/postgresql/data
 

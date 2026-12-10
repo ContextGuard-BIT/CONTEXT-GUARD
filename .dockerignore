@@ -1,0 +1,13 @@
+**
+!backend/
+!backend/**
+!ml_nlp/
+!ml_nlp/**
+!data_retrieval/
+!data_retrieval/**
+**/__pycache__/
+**/.env*
+**/.git/
+backend/database/*.sqlite3*
+backend/tests/
+data_retrieval/dataset/
