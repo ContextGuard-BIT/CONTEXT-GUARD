@@ -22,7 +22,10 @@ def isolated_db(monkeypatch):
         monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
         return engine
 
-    for setting in ("CONTEXTGUARD_ANALYZER", "CONTEXTGUARD_RETRIEVER", "CONTEXTGUARD_API_TOKENS"):
+    for setting in (
+        "CONTEXTGUARD_ANALYZER", "CONTEXTGUARD_MULTI_ANALYZER", "CONTEXTGUARD_CLAIM_EXTRACTOR",
+        "CONTEXTGUARD_RETRIEVER", "CONTEXTGUARD_API_TOKENS",
+    ):
         monkeypatch.delenv(setting, raising=False)
 
     try:

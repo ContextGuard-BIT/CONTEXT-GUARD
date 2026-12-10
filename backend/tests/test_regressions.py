@@ -83,7 +83,6 @@ def test_source_validation_matches_between_routes(client, screenshot, monkeypatc
 @pytest.mark.parametrize("payload", [
     {"claim": "\u200b\u200d"}, {"claim": "A\x00B"},
     {"claim": DEMO_CLAIM, "source_pasage": DEMO_PASSAGE},
-    {"claim": DEMO_CLAIM, "source_url": URL_OF_SOURCE},
     {"claim": DEMO_CLAIM, "source_passage": DEMO_PASSAGE, "source_url": "file:///sample"},
     {"claim": None}, {"claim": ["a"]},
 ])
@@ -198,7 +197,7 @@ def test_blank_overlong_and_failed_ocr_write_no_history(client, screenshot, monk
 
 
 @pytest.mark.parametrize(("value", "expected"), [
-    (None, 200), ("  ", 200), ([], 502), ("x" * 30001, 502),
+    (None, 200), ("  ", 200), ([], 200), ([{"passage": 23}], 502), ("x" * 30001, 502),
     ({"passage": DEMO_PASSAGE, "source_url": "file:///sample"}, 502),
 ])
 def test_retriever_output_is_validated(client, monkeypatch, value, expected):

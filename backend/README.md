@@ -1,68 +1,65 @@
 # ContextGuard backend
 
-The FastAPI service analyzes text and screenshots, attaches source information, and saves history. It runs independently with a labeled demo verdict. Frontend, ML, and retrieval can connect through the contracts below.
+FastAPI accepts pasted text, screenshots, and public page URLs. It validates the request, obtains evidence and a verdict, and saves analysis history. The server works with a labeled demonstration example before the team’s external adapters are configured.
 
 ## Run on Windows
 
-Run these commands from the repository root.
+Run from the repository root in PowerShell.
 
 ```powershell
-$contextguardEnv = Join-Path $env:LOCALAPPDATA 'ContextGuard-venv'
-py -3 -m venv $contextguardEnv
-$contextguardPython = Join-Path $contextguardEnv 'Scripts\python.exe'
-& $contextguardPython -m pip install -r backend\requirements.txt
-& $contextguardPython -m uvicorn backend.main:app --reload
+$envPath = Join-Path $env:LOCALAPPDATA 'ContextGuard-venv'
+py -3 -m venv $envPath
+$python = Join-Path $envPath 'Scripts\python.exe'
+& $python -m pip install -r backend\requirements.txt
+& $python -m uvicorn backend.main:app --reload
 ```
 
-Open [Swagger](http://127.0.0.1:8000/docs), submit the prefilled text example, then run `GET /api/history?limit=1`. When reopening PowerShell, set the two variables again and repeat the Uvicorn command.
+Open [Swagger](http://127.0.0.1:8000/docs). Submit the prefilled example in `POST /api/analyze/text`, then use `GET /api/history?limit=1`. For screenshots, [install Tesseract with English data](https://tesseract-ocr.github.io/tessdoc/Installation). Set `TESSERACT_CMD` or `TESSDATA_PREFIX` if the executable or English data is outside its default location.
 
-For screenshots, [install Tesseract with English data](https://tesseract-ocr.github.io/tessdoc/Installation). If it is outside PATH, set `$env:TESSERACT_CMD` to its executable. If needed, set `$env:TESSDATA_PREFIX` to the directory containing `eng.traineddata`. On Windows these paths are commonly `C:\Program Files\Tesseract-OCR\tesseract.exe` and `C:\Program Files\Tesseract-OCR\tessdata`.
-
-## HTTP contract for the frontend
+## Inputs and endpoints
 
 | Endpoint | Input | Result |
 |---|---|---|
 | `GET /health` | None | Process status |
 | `GET /ready` | None | Database readiness |
-| `POST /api/analyze/text` | JSON with `claim`, optional `source_passage` and `source_url` | Verdict |
-| `POST /api/analyze/image` | Multipart form with `image` and optional `source_passage` and `source_url` | Same verdict plus `extracted_claim` |
-| `GET /api/history` | Optional `limit` from 1 to 100, default 20 | Recent entries for the caller |
+| `POST /api/analyze/text` | JSON `claim`, optional `source_passage` and `source_url` | Verdict |
+| `POST /api/analyze/image` | Multipart `image`, optional `source_passage` and `source_url` | Verdict and `extracted_claim` |
+| `POST /api/analyze/url` | JSON `url` for the content being checked, optional `source_passage` and `source_url` for evidence | Verdict, `extracted_claim`, and `submitted_url` |
+| `GET /api/history` | Optional `limit` from 1 to 100, default 20 | Recent results for the caller |
 
-Both submission routes trim source text before applying its 30,000-character limit. An omitted, null, or blank passage asks retrieval for evidence. Supply the passage alongside an optional HTTP(S) `source_url`. The URL is returned and saved as provenance. The backend does not fetch that URL. Claims are limited to 4,000 characters. The text route rejects unknown JSON fields.
+`url` on the URL endpoint identifies the page containing the claim. `source_url` identifies an evidence page. The backend fetches it if no evidence passage was pasted. Pasted evidence takes priority. If both evidence inputs are omitted, the configured retriever can look for evidence. Redirected URLs use the final page URL in the result and history.
 
-Screenshots accept still PNG, JPEG, and WebP up to 5 MiB and 12 megapixels. The backend applies EXIF orientation, composites transparent images on white, and discards image files after OCR. The complete request limits leave room for JSON escapes and form data.
+The URL reader accepts public HTTP(S) HTML and plain-text pages on standard ports. It validates destinations and redirects, verifies TLS, and bounds the response size and time. For a large article without a configured extractor, paste the main claim instead. Pages that require an interactive browser can be submitted as pasted text or screenshots.
 
-A verdict contains `mode`, `status`, `label`, `evidence`, `explanation`, `score`, `confidence`, and `source_url`. Inconclusive results use HTTP 200 and a null label and score. Errors include `401` (bearer token), `413` (request or image size), `415` (unusable image), `422` (validation or empty OCR), `502` (adapter failure), `503` (OCR or database unavailable), and `504` (OCR or provider deadline). Failed requests create no history entry. Intentionally repeating a valid submission creates a new entry.
+Pasted claims are limited to 4,000 characters and source passages or page text to 30,000. Screenshots accept still PNG, JPEG, and WebP up to 5 MiB and 12 megapixels. OCR corrects orientation and flattens transparency before recognition. Blank source inputs are treated as missing. A valid inconclusive result is HTTP 200 with a null label and score.
 
-The default CORS origins are `http://localhost:5173` and `http://127.0.0.1:5173`. Set `CONTEXTGUARD_CORS_ORIGINS` to a comma-separated list for other frontend origins.
+## Connect the team's Python modules
 
-## Connect the team's Python code
-
-Set these environment variables before starting the server. The module and function names here refer to your teammates' code.
+Set the environment variables before starting the server. Use the actual module and callable names agreed with the team. Callable references use `module:function` and accept ordinary functions or `async def`.
 
 | Setting | Callable contract |
 |---|---|
-| `CONTEXTGUARD_ANALYZER` | `module:function` accepting `(claim, source_passage)` and returning a verdict dictionary |
-| `CONTEXTGUARD_RETRIEVER` | `module:function` accepting `(claim)` and returning `None`, a passage string, or `{"passage": "...", "source_url": "https://..."}` |
-| `CONTEXTGUARD_ADAPTER_TIMEOUT_SECONDS` | Deadline for each provider call, default 30 seconds |
+| `CONTEXTGUARD_CLAIM_EXTRACTOR` | Receives submitted text and returns a faithful claim excerpt as a string or a dictionary with `claim` and optional `entities`, `dates`, `numeric_values`, `qualifiers`, and `claim_strength`. The excerpt must appear in the submitted text, apart from whitespace differences. |
+| `CONTEXTGUARD_RETRIEVER` | Receives the analyzed claim. Returns `None`, a passage string, `{"passage":"...","source_url":"https://..."}`, or an ordered list of up to 10 passage objects. Optional passage fields are `title` and `section`. |
+| `CONTEXTGUARD_ANALYZER` | Receives `(claim, source_passage)`. If a retriever returns several passages, this existing interface gets the first one. |
+| `CONTEXTGUARD_MULTI_ANALYZER` | Receives `(claim, passages)`, with the examined passages in the same order as retrieval. Takes precedence over the single-passage analyzer when configured. |
+| `CONTEXTGUARD_ADAPTER_TIMEOUT_SECONDS` | Per-call deadline, default 30 seconds. A synchronous provider should also set its own network timeouts. |
 
-Both synchronous functions and `async def` are supported. A synchronous adapter should also set upstream I/O timeouts because a timed-out Python thread may still finish its work in the background. A pasted passage goes directly to the analyzer. A retriever that finds no passage produces `insufficient_evidence`.
+The analyzer returns the existing verdict dictionary with `status` and `explanation`. A classified result also needs a known `label` and an exact `evidence` excerpt. Optional scores are an integer from 0 to 100 and a confidence from 0 to 1.
 
-A model result needs a supported `status` and a visible `explanation`. A classified result also needs one of the five labels from `backend/analysis.py` and an exact, nonblank `evidence` substring from the passage. `score` is optional and must be an integer from 0 to 100. `confidence` is optional and must be a finite number from 0 to 1. Boolean and numeric string values are rejected. The API labels results from the configured analyzer `mode: "model"`.
+The response adds `analyzed_claim`, `structured_claim` when an extractor ran, `evidence_passages`, `evidence_index`, `source_span`, and `claim_span`. `evidence_index` is zero-based and selects the passage containing the quote. The multi-source analyzer must specify the index if its quote appears in several passages. Each optional span uses `{"start": n, "end": m}` with a zero-based start and exclusive end in Unicode code points. For JavaScript highlighting, use `Array.from(text).slice(start, end).join("")`. Claim spans refer to `analyzed_claim` and source spans refer to the selected passage's text. If a quote occurs once in its selected passage, the backend supplies the source span automatically. Repeated quotes keep the span empty unless the model supplies a valid position.
 
-## History, storage, and Docker
+A failed fetch, malformed provider response, or invalid highlight does not write history. No source found produces `insufficient_evidence`. Use the `mode` field to distinguish the demo verdict from a model result. The default CORS origins are `http://localhost:5173` and `http://127.0.0.1:5173`. Override `CONTEXTGUARD_CORS_ORIGINS` as needed.
 
-Local runs use `backend/database/contextguard.sqlite3`, which Git ignores. `DATABASE_URL` selects another database. Startup upgrades databases created by the previous backend or by the starter schema while preserving their saved IDs, passages, and results. Records from the starter schema use `mode: "legacy"` and `status: "legacy"` because the starter format had no such fields.
+## Storage, testing, and Docker
 
-For a shared instance, set `CONTEXTGUARD_API_TOKENS` in the server environment as a JSON object mapping stable user IDs to unique bearer tokens. Keep the tokens outside tracked files. Callers then send `Authorization: Bearer <token>`. Each caller sees only their own history. Previously anonymous entries are visible in local anonymous mode only. Keep anonymous mode on localhost.
+Local history lives in the Git-ignored `backend/database/contextguard.sqlite3` file. `DATABASE_URL` selects another database. Startup upgrades past schemas without discarding history. For shared use, set `CONTEXTGUARD_API_TOKENS` to a server-side JSON mapping of user IDs to unique bearer tokens. Each caller sees their own records. Use anonymous mode on localhost.
 
-`docker compose up --build` runs the API, Tesseract, and a persistent PostgreSQL volume. Compose forwards the adapter and frontend settings from your shell or local `.env`. Adapter source from `ml_nlp/` and `data_retrieval/` is copied into the image. Each teammate can declare the packages their adapter needs in their own `requirements.txt` in that directory. The API listens on host loopback at port 8000. Its health check uses `/ready`.
-
-## Run tests
+`docker compose up --build` starts an API with OCR and a persistent PostgreSQL volume. The container build includes the teammate directories. Their runtime packages can be declared in `ml_nlp/requirements.txt` and `data_retrieval/requirements.txt`. Compose forwards the integration and authentication settings.
 
 ```powershell
-& $contextguardPython -m pip install 'pytest>=8' 'httpx>=0.27'
-& $contextguardPython -m pytest backend/tests -v
+& $python -m pip install 'pytest>=8' 'httpx>=0.27'
+& $python -m pytest backend/tests -v
 ```
 
-The tests use temporary databases. Real OCR tests require Tesseract with English data; other OCR tests exercise the image pipeline and simulate subprocess failures.
+The real OCR cases require Tesseract. To run the PostgreSQL cases, install `psycopg2-binary` and set `CONTEXTGUARD_TEST_POSTGRES_URL` to a test database where the test account can create schemas.

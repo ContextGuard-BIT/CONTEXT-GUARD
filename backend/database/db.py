@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Column, Float, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import JSON, Column, Float, Integer, String, Text, create_engine, inspect, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import QueuePool
@@ -58,6 +58,12 @@ class AnalysisRecord(Base):
     similarity: Mapped[float | None] = mapped_column(Float)
     owner_id: Mapped[str | None] = mapped_column(String(128))
     source_url: Mapped[str | None] = mapped_column(Text)
+    submitted_url: Mapped[str | None] = mapped_column(Text)
+    structured_claim: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    evidence_passages: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True))
+    evidence_index: Mapped[int | None] = mapped_column(Integer)
+    claim_span: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    source_span: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 def upgrade_history(connection) -> None:
@@ -73,6 +79,12 @@ def upgrade_history(connection) -> None:
         Column("evidence", Text),
         Column("owner_id", String(128)),
         Column("source_url", Text),
+        Column("submitted_url", Text),
+        Column("structured_claim", JSON),
+        Column("evidence_passages", JSON),
+        Column("evidence_index", Integer),
+        Column("claim_span", JSON),
+        Column("source_span", JSON),
     )
     missing = [column for column in additions if column.name not in columns]
     required = [

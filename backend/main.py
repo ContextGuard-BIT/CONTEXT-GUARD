@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import (
-    BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator,
+    BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator,
 )
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,17 +23,23 @@ from backend.analysis import (
     SourceEvidence,
     SourceText,
     SourceUrl,
-    analyze_claim,
-    retrieve_source,
+    StructuredClaim,
+    TextSpan,
+    analyze_sources,
+    extract_claim,
+    retrieve_sources,
 )
 from backend.authentication.access import configured_tokens, get_request_owner
-from backend.config import CORS_ORIGINS, MAX_IMAGE_BYTES
+from backend.config import CORS_ORIGINS, MAX_IMAGE_BYTES, MAX_SOURCE_CHARS
 from backend.database.db import AnalysisRecord, create_tables, get_db
 from backend.modules.ocr import OcrError, extract_text
+from backend.modules.url_input import UrlInputError, fetch_page
 from backend.request_limits import RequestLimitMiddleware
 
 Database = Annotated[Session, Depends(get_db)]
 RequestOwner = Annotated[str | None, Depends(get_request_owner)]
+CLAIM = TypeAdapter(ClaimText)
+SUBMITTED_TEXT = TypeAdapter(SourceText)
 
 
 @asynccontextmanager
@@ -53,15 +59,9 @@ app.add_middleware(
 )
 
 
-class AnalyzeRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={
-            "examples": [{"claim": DEMO_CLAIM, "source_passage": DEMO_PASSAGE}]
-        },
-    )
+class SourceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    claim: ClaimText
     source_passage: SourceText | None = None
     source_url: SourceUrl | None = None
 
@@ -70,11 +70,23 @@ class AnalyzeRequest(BaseModel):
     def blank_source_is_missing(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
 
-    @model_validator(mode="after")
-    def require_passage_for_source_url(self):
-        if self.source_url is not None and self.source_passage is None:
-            raise ValueError("Provide a source passage with its URL.")
-        return self
+
+class AnalyzeRequest(SourceInput):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"claim": DEMO_CLAIM, "source_passage": DEMO_PASSAGE}]
+        },
+    )
+
+    claim: ClaimText
+
+
+class AnalyzeUrlRequest(SourceInput):
+    url: SourceUrl
+
+
+class UrlAnalyzeResponse(AnalyzeResponse):
+    extracted_claim: str
 
 
 class ImageAnalyzeResponse(AnalyzeResponse):
@@ -91,6 +103,12 @@ class HistoryItem(BaseModel):
     claim: str
     source_passage: str = Field(validation_alias="source")
     source_url: str | None
+    submitted_url: str | None
+    structured_claim: StructuredClaim | None
+    evidence_passages: list[SourceEvidence] | None
+    evidence_index: int | None
+    source_span: TextSpan | None
+    claim_span: TextSpan | None
     mode: str
     status: str
     label: str | None = Field(validation_alias="category")
@@ -107,29 +125,56 @@ class HistoryItem(BaseModel):
         return value
 
 
-def analyze_and_save(request: AnalyzeRequest, db: Session, owner: str | None) -> AnalyzeResponse:
+def analyze_and_save(
+    request: SourceInput, text: str, db: Session, owner: str | None,
+    submitted_url: SourceUrl | None = None,
+) -> AnalyzeResponse:
     """Resolve evidence, get a verdict, and commit one history row."""
     try:
-        if request.source_passage is None:
-            source = retrieve_source(request.claim)
+        raw_text = SUBMITTED_TEXT.validate_python(text)
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail="Submit one readable claim or a shorter excerpt.") from error
+
+    try:
+        extracted = extract_claim(raw_text)
+        try:
+            claim = extracted.claim if extracted is not None else CLAIM.validate_python(raw_text)
+        except ValidationError as error:
+            raise HTTPException(
+                status_code=422, detail="Paste the main claim from this content or configure claim extraction.",
+            ) from error
+        if request.source_passage is not None:
+            sources = [SourceEvidence(passage=request.source_passage, source_url=request.source_url)]
+        elif request.source_url is not None:
+            page = fetch_page(request.source_url)
+            sources = [SourceEvidence(passage=page.text, source_url=page.url)]
         else:
-            source = SourceEvidence(passage=request.source_passage, source_url=request.source_url)
-        if source is None:
+            sources = retrieve_sources(claim)
+        if sources:
+            result = analyze_sources(claim, sources)
+        else:
             result = AnalyzeResponse(
                 status="insufficient_evidence",
                 explanation="No source passage is available. Provide one or connect the retrieval adapter.",
             )
-        else:
-            result = analyze_claim(request.claim, source.passage)
-            result.source_url = source.source_url
-    except IntegrationError as error:
+    except (IntegrationError, UrlInputError) as error:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
 
+    result.submitted_url = submitted_url
+    result.structured_claim = extracted
+    result.analyzed_claim = claim
+    primary = result.evidence_passages[result.evidence_index or 0] if result.evidence_passages else None
     db.add(
         AnalysisRecord(
-            claim=request.claim,
-            source=source.passage if source is not None else "",
+            claim=claim,
+            structured_claim=extracted.model_dump(mode="json") if extracted is not None else None,
+            source=primary.passage if primary is not None else "",
+            evidence_passages=[item.model_dump(mode="json") for item in result.evidence_passages],
+            evidence_index=result.evidence_index,
+            claim_span=result.claim_span.model_dump() if result.claim_span is not None else None,
+            source_span=result.source_span.model_dump() if result.source_span is not None else None,
             source_url=str(result.source_url) if result.source_url is not None else None,
+            submitted_url=str(submitted_url) if submitted_url is not None else None,
             owner_id=owner,
             mode=result.mode,
             status=result.status,
@@ -164,7 +209,7 @@ def ready(db: Database) -> dict[str, str]:
 
 @app.post("/api/analyze/text")
 def analyze(request: AnalyzeRequest, db: Database, owner: RequestOwner) -> AnalyzeResponse:
-    return analyze_and_save(request, db, owner)
+    return analyze_and_save(request, request.claim, db, owner)
 
 
 @app.post("/api/analyze/image")
@@ -183,15 +228,29 @@ def analyze_image(
         image.file.close()
 
     try:
-        request = AnalyzeRequest(claim=claim, source_passage=source_passage, source_url=source_url)
+        request = SourceInput(source_passage=source_passage, source_url=source_url)
     except ValidationError as error:
         errors = [
             {"type": item["type"], "loc": ("body", *item["loc"]), "msg": item["msg"]}
             for item in error.errors()
         ]
         raise RequestValidationError(errors) from error
-    result = analyze_and_save(request, db, owner)
-    return ImageAnalyzeResponse(extracted_claim=request.claim, **result.model_dump())
+    if len(claim) > MAX_SOURCE_CHARS:
+        raise HTTPException(status_code=422, detail="Crop the screenshot to one short claim.")
+    result = analyze_and_save(request, claim, db, owner)
+    extracted = result.structured_claim.claim if result.structured_claim is not None else claim
+    return ImageAnalyzeResponse(extracted_claim=extracted, **result.model_dump())
+
+
+@app.post("/api/analyze/url")
+def analyze_url(request: AnalyzeUrlRequest, db: Database, owner: RequestOwner) -> UrlAnalyzeResponse:
+    try:
+        page = fetch_page(request.url)
+    except UrlInputError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    result = analyze_and_save(request, page.text, db, owner, submitted_url=page.url)
+    extracted = result.structured_claim.claim if result.structured_claim is not None else page.text
+    return UrlAnalyzeResponse(extracted_claim=extracted, **result.model_dump())
 
 
 @app.get("/api/history")

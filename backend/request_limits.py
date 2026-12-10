@@ -10,6 +10,7 @@ from backend.config import MAX_IMAGE_REQUEST_BYTES, MAX_TEXT_REQUEST_BYTES
 class RequestLimitMiddleware:
     limits = {
         "/api/analyze/text": MAX_TEXT_REQUEST_BYTES,
+        "/api/analyze/url": MAX_TEXT_REQUEST_BYTES,
         "/api/analyze/image": MAX_IMAGE_REQUEST_BYTES,
     }
 

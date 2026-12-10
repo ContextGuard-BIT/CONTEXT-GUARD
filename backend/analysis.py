@@ -12,7 +12,7 @@ from unicodedata import category
 from anyio import fail_after, run, to_thread
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
-from backend.config import ADAPTER_TIMEOUT_SECONDS, MAX_CLAIM_CHARS, MAX_SOURCE_CHARS
+from backend.config import ADAPTER_TIMEOUT_SECONDS, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_RETRIEVED_PASSAGES, MAX_SOURCE_CHARS
 
 logger = logging.getLogger(__name__)
 DEMO_CLAIM = "The trial found an 8% reduction."
@@ -49,10 +49,44 @@ EvidenceText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_SOU
 SourceUrl = HttpUrl
 
 
+ClaimDetail = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300),
+    AfterValidator(visible_text),
+]
+
+
+class StructuredClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim: ClaimText
+    entities: list[ClaimDetail] = Field(default_factory=list, max_length=50)
+    dates: list[ClaimDetail] = Field(default_factory=list, max_length=50)
+    numeric_values: list[ClaimDetail] = Field(default_factory=list, max_length=50)
+    qualifiers: list[ClaimDetail] = Field(default_factory=list, max_length=50)
+    claim_strength: ClaimDetail | None = None
+
+
 class SourceEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     passage: SourceText
     source_url: SourceUrl | None = None
+    title: ClaimDetail | None = None
+    section: ClaimDetail | None = None
+
+
+class TextSpan(BaseModel):
+    """Half-open character positions in the exact response text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: Annotated[int, Field(strict=True, ge=0)]
+    end: Annotated[int, Field(strict=True, gt=0)]
+
+    @model_validator(mode="after")
+    def require_nonempty_span(self):
+        if self.start >= self.end:
+            raise ValueError("A highlight must span at least one character.")
+        return self
 
 
 class Verdict(BaseModel):
@@ -64,6 +98,9 @@ class Verdict(BaseModel):
     explanation: ClaimText
     score: Annotated[int, Field(strict=True, ge=0, le=100)] | None = None
     confidence: Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)] | None = None
+    evidence_index: Annotated[int, Field(strict=True, ge=0)] | None = None
+    source_span: TextSpan | None = None
+    claim_span: TextSpan | None = None
 
     @model_validator(mode="after")
     def validate_verdict(self):
@@ -72,12 +109,18 @@ class Verdict(BaseModel):
                 raise ValueError("A classified result requires a label and evidence.")
         elif self.label is not None or self.score is not None or self.confidence is not None:
             raise ValueError("Inconclusive results cannot have a label, score, or confidence.")
+        if self.evidence is None and (self.evidence_index is not None or self.source_span is not None):
+            raise ValueError("A source highlight requires a quoted excerpt.")
         return self
 
 
 class AnalyzeResponse(Verdict):
     mode: Literal["demo", "model"] = "demo"
     source_url: SourceUrl | None = None
+    submitted_url: SourceUrl | None = None
+    structured_claim: StructuredClaim | None = None
+    analyzed_claim: ClaimText | None = None
+    evidence_passages: list[SourceEvidence] = Field(default_factory=list)
 
 
 class IntegrationError(RuntimeError):
@@ -118,43 +161,114 @@ def adapter_failure(stage: str, error: Exception) -> IntegrationError:
     return IntegrationError(f"The {stage} adapter failed.")
 
 
-def retrieve_source(claim: str) -> SourceEvidence | None:
-    """Accept the original passage-string contract and optional provenance."""
-    reference = getenv("CONTEXTGUARD_RETRIEVER")
+def extract_claim(text: str) -> StructuredClaim | None:
+    """Identify one claim from submitted text when a teammate extractor is configured."""
+    reference = getenv("CONTEXTGUARD_CLAIM_EXTRACTOR")
     if not reference:
         return None
     try:
+        result = run(invoke_adapter, reference, (text,))
+        if isinstance(result, str):
+            result = {"claim": result}
+        extracted = StructuredClaim.model_validate(result)
+        if " ".join(extracted.claim.split()) not in " ".join(text.split()):
+            raise ValueError("The extracted claim must appear in the submitted content.")
+        return extracted
+    except Exception as error:
+        raise adapter_failure("claim extraction", error) from error
+
+
+def retrieve_sources(claim: str) -> list[SourceEvidence]:
+    """Accept a passage, one source, or an ordered list from the team's retriever."""
+    reference = getenv("CONTEXTGUARD_RETRIEVER")
+    if not reference:
+        return []
+    try:
         result = run(invoke_adapter, reference, (claim,))
         if result is None:
-            return None
+            return []
         if isinstance(result, str):
-            return SourceEvidence(passage=result) if result.strip() else None
-        return SourceEvidence.model_validate(result)
+            return [SourceEvidence(passage=result)] if result.strip() else []
+        items = result if isinstance(result, list) else [result]
+        if len(items) > MAX_RETRIEVED_PASSAGES:
+            raise ValueError("Too many passages were returned.")
+        sources = [SourceEvidence.model_validate(item) for item in items]
+        if sum(len(source.passage) for source in sources) > MAX_EVIDENCE_CHARS:
+            raise ValueError("The total evidence length exceeds the limit.")
+        return sources
     except Exception as error:
         raise adapter_failure("retrieval", error) from error
 
 
-def analyze_claim(claim: str, source_passage: str) -> AnalyzeResponse:
-    """Compare validated text using the model adapter or the labeled demo."""
-    reference = getenv("CONTEXTGUARD_ANALYZER")
-    if reference:
-        try:
-            verdict = Verdict.model_validate(run(invoke_adapter, reference, (claim, source_passage)))
-            if verdict.evidence is not None and verdict.evidence not in source_passage:
-                raise ValueError("The evidence must be an exact excerpt from the source.")
-            return AnalyzeResponse(mode="model", **verdict.model_dump())
-        except Exception as error:
-            raise adapter_failure("analysis", error) from error
+def ground_verdict(verdict: Verdict, claim: str, sources: list[SourceEvidence]) -> None:
+    """Resolve a quote to its source and check highlight positions."""
+    span = verdict.claim_span
+    if span is not None and (span.end > len(claim) or not claim[span.start:span.end].strip()):
+        raise ValueError("The claim highlight must select part of the submitted claim.")
 
-    if claim == DEMO_CLAIM and source_passage == DEMO_PASSAGE:
+    quote = verdict.evidence
+    if quote is None:
+        return
+
+    index = verdict.evidence_index
+    if index is None:
+        matches = [i for i, source in enumerate(sources) if quote in source.passage]
+        if len(matches) != 1:
+            raise ValueError("The evidence must match one source or specify its passage index.")
+        index = matches[0]
+    if index >= len(sources) or quote not in sources[index].passage:
+        raise ValueError("The quote must appear in the specified source passage.")
+
+    passage = sources[index].passage
+    span = verdict.source_span
+    if span is not None:
+        if span.end > len(passage) or passage[span.start:span.end] != quote:
+            raise ValueError("The source highlight must select the exact quoted evidence.")
+    else:
+        first = passage.find(quote)
+        if first == passage.rfind(quote):
+            verdict.source_span = TextSpan(start=first, end=first + len(quote))
+    verdict.evidence_index = index
+
+
+def analyze_sources(claim: str, sources: list[SourceEvidence]) -> AnalyzeResponse:
+    """Use one source for existing analyzers and an ordered set for a multi-source analyzer."""
+    multi = getenv("CONTEXTGUARD_MULTI_ANALYZER")
+    reference = multi or getenv("CONTEXTGUARD_ANALYZER")
+    selected = sources if multi else sources[:1]
+    try:
+        if reference:
+            provided = [item.model_dump(mode="json") for item in selected] if multi else selected[0].passage
+            raw = run(invoke_adapter, reference, (claim, provided))
+            verdict = Verdict.model_validate(raw)
+        elif claim == DEMO_CLAIM and selected[0].passage == DEMO_PASSAGE:
+            verdict = Verdict(
+                status="classified",
+                label="context_omitted",
+                evidence=DEMO_PASSAGE,
+                explanation="The claim keeps the 8% figure but drops the weekday restriction.",
+            )
+        else:
+            verdict = Verdict(
+                status="insufficient_evidence",
+                explanation="This demo only recognizes the sample claim and passage. No model was run.",
+            )
+        ground_verdict(verdict, claim, selected)
+        source_url = None
+        if verdict.evidence_index is not None:
+            source_url = selected[verdict.evidence_index].source_url
+        elif len(selected) == 1:
+            source_url = selected[0].source_url
         return AnalyzeResponse(
-            status="classified",
-            label="context_omitted",
-            evidence=source_passage,
-            explanation="The claim keeps the 8% figure but drops the weekday restriction.",
+            mode="model" if reference else "demo",
+            source_url=source_url,
+            evidence_passages=selected,
+            **verdict.model_dump(include=set(Verdict.model_fields)),
         )
+    except Exception as error:
+        raise adapter_failure("analysis", error) from error
 
-    return AnalyzeResponse(
-        status="insufficient_evidence",
-        explanation="This demo only recognizes the sample claim and passage. No model was run.",
-    )
+
+def analyze_claim(claim: str, source_passage: str) -> AnalyzeResponse:
+    """Keep the original one-claim, one-passage backend entry point."""
+    return analyze_sources(claim, [SourceEvidence(passage=source_passage)])
