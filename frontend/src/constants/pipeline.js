@@ -1,0 +1,26 @@
+export const pipelineStages = [
+  ['User input', 'Capture the wording the reader wants to check and an optional original source URL.', 'A text excerpt, headline, URL, or screenshot.', 'A validated submission for the backend.', 'React · FastAPI'],
+  ['Input processing and OCR', 'Read text from the input and prepare it for analysis.', 'The original submission.', 'Extracted or normalized text.', 'PaddleOCR or Tesseract · Requests · BeautifulSoup'],
+  ['Claim extraction and preprocessing', 'Identify factual claims, key entities, and quantities in the text.', 'Normalized text.', 'Candidate claims and structured details.', 'spaCy · Named Entity Recognition'],
+  ['Query expansion and live internet search', 'Expand search terms to find candidate sources when an original source is unavailable.', 'Extracted claims and key entities.', 'Candidate source URLs and documents.', 'Brave Search API or Tavily, proposed'],
+  ['Source credibility evaluation', 'Evaluate candidate sources using signals such as publisher authority and reliability.', 'Candidate sources and available metadata.', 'Source assessments for retrieval and interpretation.', 'Backend source evaluation'],
+  ['Evidence retrieval using FAISS', 'Retrieve passages relevant to a claim from the supplied source or discovered documents.', 'A claim, source documents, and their embeddings.', 'Relevant passages associated with the claim.', 'Sentence-Transformers · DPR where applicable · FAISS'],
+  ['Transformer semantic analysis and NLI', 'Compare meaning and assess whether each passage supports, conflicts with, or leaves the claim unresolved.', 'Claim and passage pairs.', 'Separate similarity and inference signals.', 'BERT · RoBERTa · DeBERTa'],
+  ['Numerical and linguistic distortion detection', 'Look for changed numbers, qualifiers, scope, or strength of language.', 'Claims, passages, and structured details.', 'Candidate distortion features and relevant text spans.', 'NLP · Numeric and linguistic signals'],
+  ['Feature fusion and classification', 'Combine semantic, inference, numerical, and linguistic signals to assess the claim.', 'Signals from evidence and distortion checks.', 'A category and Context Collapse Score when evidence permits.', 'PyTorch · scikit-learn'],
+  ['Explainable verdict generation', 'Connect the finding to evidence and surface uncertainty or limitations.', 'Classification signals, passages, and source assessments.', 'A structured result with explanations, evidence references, and uncertainty where appropriate.', 'FastAPI · React results dashboard'],
+].map(([title, purpose, input, output, tools], index) => ({
+  title, purpose, input, output, tools,
+  next: [
+    'The backend prepares the submitted format.',
+    'Prepared text goes to claim extraction.',
+    'Claims guide source discovery. A supplied original source can proceed to passage retrieval.',
+    'Candidate sources are evaluated before passages are retrieved.',
+    'Source documents and assessment metadata go to passage retrieval.',
+    'Retrieved passages are paired with the claim for semantic analysis.',
+    'Similarity and inference signals join the numerical and linguistic findings.',
+    'The backend combines these features to support classification.',
+    'The verdict brings together the assessment and the evidence.',
+    'FastAPI returns the result for display in React.',
+  ][index],
+}))

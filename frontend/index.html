@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="ContextGuard is an explainable system for comparing digital claims with their source context." />
+    <meta name="theme-color" content="#0c1726" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>ContextGuard | See the context behind the claim</title>
+    <script>
+      (() => {
+        let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        try {
+          const saved = localStorage.getItem('contextguard-theme')
+          if (saved === 'light' || saved === 'dark') theme = saved
+        } catch {
+          // Use the system theme when storage is unavailable.
+        }
+        document.documentElement.dataset.theme = theme
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
