@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import (
     BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator,
@@ -30,7 +31,7 @@ from backend.analysis import (
     retrieve_sources,
 )
 from backend.authentication.access import configured_tokens, get_request_owner
-from backend.config import CORS_ORIGINS, MAX_IMAGE_BYTES, MAX_SOURCE_CHARS
+from backend.config import CORS_ORIGINS, MAX_CLAIM_CHARS, MAX_IMAGE_BYTES, MAX_SOURCE_CHARS
 from backend.database.db import AnalysisRecord, create_tables, get_db
 from backend.modules.ocr import OcrError, extract_text
 from backend.modules.url_input import UrlInputError, fetch_page
@@ -57,6 +58,15 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(UrlInputError)
+@app.exception_handler(IntegrationError)
+async def public_analysis_error(request: Request, error):
+    # These errors contain only application-authored reasons, never upstream bodies.
+    return JSONResponse(status_code=error.status_code, content={
+        "detail": str(error), "error": {"code": "analysis_failure"},
+    })
 
 
 class SourceInput(BaseModel):
@@ -127,38 +137,45 @@ class HistoryItem(BaseModel):
 
 def analyze_and_save(
     request: SourceInput, text: str, db: Session, owner: str | None,
-    submitted_url: SourceUrl | None = None,
+    submitted_url: SourceUrl | None = None, headline: str | None = None,
 ) -> AnalyzeResponse:
     """Resolve evidence, get a verdict, and commit one history row."""
+    if submitted_url is not None and len(text) > MAX_SOURCE_CHARS:
+        if headline is None:
+            raise UrlInputError(422, "The page exceeds the article text limit and has no usable headline. Paste the main claim.")
+        text = headline
     try:
         raw_text = SUBMITTED_TEXT.validate_python(text)
     except ValidationError as error:
         raise HTTPException(status_code=422, detail="Submit one readable claim or a shorter excerpt.") from error
 
-    try:
-        extracted = extract_claim(raw_text)
-        try:
-            claim = extracted.claim if extracted is not None else CLAIM.validate_python(raw_text)
-        except ValidationError as error:
-            raise HTTPException(
-                status_code=422, detail="Paste the main claim from this content or configure claim extraction.",
-            ) from error
-        if request.source_passage is not None:
-            sources = [SourceEvidence(passage=request.source_passage, source_url=request.source_url)]
-        elif request.source_url is not None:
-            page = fetch_page(request.source_url)
-            sources = [SourceEvidence(passage=page.text, source_url=page.url)]
-        else:
-            sources = retrieve_sources(claim)
-        if sources:
-            result = analyze_sources(claim, sources)
-        else:
-            result = AnalyzeResponse(
-                status="insufficient_evidence",
-                explanation="No source passage is available. Provide one or connect the retrieval adapter.",
+    extracted = extract_claim(raw_text)
+    if extracted is None and submitted_url is not None and len(raw_text) > MAX_CLAIM_CHARS:
+        if headline is None:
+            raise UrlInputError(
+                422, "The page is too long to use as one claim and has no usable article headline. Paste the main claim.",
             )
-    except (IntegrationError, UrlInputError) as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        raw_text = headline
+    try:
+        claim = extracted.claim if extracted is not None else CLAIM.validate_python(raw_text)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=422, detail="Paste the main claim from this content or configure claim extraction.",
+        ) from error
+    if request.source_passage is not None:
+        sources = [SourceEvidence(passage=request.source_passage, source_url=request.source_url)]
+    elif request.source_url is not None:
+        page = fetch_page(request.source_url)
+        sources = [SourceEvidence(passage=page.evidence_text(), source_url=page.url)]
+    else:
+        sources = retrieve_sources(claim)
+    if sources:
+        result = analyze_sources(claim, sources)
+    else:
+        result = AnalyzeResponse(
+            status="insufficient_evidence",
+            explanation="No source passage is available. Provide one or connect the retrieval adapter.",
+        )
 
     result.submitted_url = submitted_url
     result.structured_claim = extracted
@@ -262,13 +279,9 @@ def analyze_image(
 
 @app.post("/api/analyze/url")
 def analyze_url(request: AnalyzeUrlRequest, db: Database, owner: RequestOwner) -> UrlAnalyzeResponse:
-    try:
-        page = fetch_page(request.url)
-    except UrlInputError as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
-    result = analyze_and_save(request, page.text, db, owner, submitted_url=page.url)
-    extracted = result.structured_claim.claim if result.structured_claim is not None else page.text
-    return UrlAnalyzeResponse(extracted_claim=extracted, **result.model_dump())
+    page = fetch_page(request.url)
+    result = analyze_and_save(request, page.text, db, owner, submitted_url=page.url, headline=page.headline)
+    return UrlAnalyzeResponse(extracted_claim=result.analyzed_claim, **result.model_dump())
 
 
 @app.get("/api/history")

@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 from pydantic import HttpUrl, TypeAdapter, ValidationError
 
 from backend.analysis import visible_text
-from backend.config import MAX_SOURCE_CHARS
+from backend.config import MAX_CLAIM_CHARS, MAX_SOURCE_CHARS
 
 PAGE_TIMEOUT = 12.0
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -33,6 +33,12 @@ class UrlInputError(ValueError):
 class FetchedPage:
     url: HttpUrl
     text: str
+    headline: str | None = None
+
+    def evidence_text(self) -> str:
+        if len(self.text) > MAX_SOURCE_CHARS:
+            raise UrlInputError(422, "The evidence page contains too much text. Paste the relevant source passage.")
+        return self.text
 
 
 @dataclass(frozen=True)
@@ -99,7 +105,7 @@ def read_response(connection: HTTPConnection, deadline: float) -> PageResponse:
                 raise UrlInputError(502, "The page returned a redirect without a destination.")
             return PageResponse(redirect=location)
         if not 200 <= response.status < 300:
-            raise UrlInputError(502, "The source website did not return a readable page.")
+            raise UrlInputError(502, f"The source website returned HTTP {response.status}. ContextGuard could not read the page.")
 
         media_type = response.headers.get_content_type()
         if not response.headers.get("Content-Type") or media_type not in TEXT_TYPES:
@@ -159,7 +165,41 @@ def download_page(parts: SplitResult, addresses: tuple[str, ...], deadline: floa
     raise UrlInputError(502, "The public page could not be fetched.") from last_error
 
 
-def extract_page_text(response: PageResponse) -> str:
+def article_headline(page: BeautifulSoup) -> str | None:
+    """Prefer a single visible article heading over the publisher's sharing title."""
+    articles = [node for node in page.find_all("article") if not node.find_parent("article")]
+    kind = page.select_one('meta[property="og:type"]')
+    marked_article = kind is not None and str(kind.get("content", "")).strip().lower() == "article"
+    if len(articles) > 1 and not marked_article:
+        return None
+    scope = articles[0] if len(articles) == 1 else page.find("main")
+    if scope is None and not marked_article:
+        return None
+    scope = scope or page.body or page
+    headings = scope.find_all("h1")
+    candidates = []
+    if len(headings) == 1:
+        candidates.append(headings[0].get_text(" ", strip=True))
+    if marked_article:
+        title = page.select_one('meta[property="og:title"]')
+        if title is not None:
+            candidates.append(title.get("content", ""))
+        # Some publishers place the story headline above the article body.
+        body_headings = page.find_all("h1")
+        if not headings and len(body_headings) == 1:
+            candidates.insert(0, body_headings[0].get_text(" ", strip=True))
+    for value in candidates:
+        candidate = " ".join(value.split())
+        if len(candidate) <= MAX_CLAIM_CHARS:
+            try:
+                return visible_text(candidate)
+            except ValueError:
+                continue
+    return None
+
+
+def parse_page(url: HttpUrl, response: PageResponse) -> FetchedPage:
+    headline = None
     if response.media_type == "text/plain":
         try:
             raw = response.content.decode(response.charset or "utf-8", errors="replace")
@@ -167,9 +207,10 @@ def extract_page_text(response: PageResponse) -> str:
             raw = response.content.decode("utf-8", errors="replace")
     else:
         page = BeautifulSoup(response.content, "html.parser", from_encoding=response.charset)
-        for tag in page(["script", "style", "noscript", "template", "nav", "aside", "footer", "form"]):
+        for tag in page.select('script, style, noscript, template, nav, aside, footer, form, [hidden], [aria-hidden="true"]'):
             if tag.parent is not None:
                 tag.decompose()
+        headline = article_headline(page)
         article = page.find("article") or page.find("main") or page.body or page
         raw = article.get_text(" ", strip=True)
 
@@ -178,9 +219,7 @@ def extract_page_text(response: PageResponse) -> str:
         visible_text(text)
     except ValueError as error:
         raise UrlInputError(422, "The page did not contain readable text.") from error
-    if len(text) > MAX_SOURCE_CHARS:
-        raise UrlInputError(422, "The page contains too much text. Paste the relevant excerpt.")
-    return text
+    return FetchedPage(url, text, headline)
 
 
 def fetch_page_with_limits(url: HttpUrl) -> FetchedPage:
@@ -192,7 +231,7 @@ def fetch_page_with_limits(url: HttpUrl) -> FetchedPage:
         addresses = validated_addresses(parts)
         response = download_page(parts, addresses, deadline)
         if response.redirect is None:
-            return FetchedPage(current, extract_page_text(response))
+            return parse_page(current, response)
         try:
             current = URL.validate_python(urljoin(str(current), response.redirect))
         except ValidationError as error:

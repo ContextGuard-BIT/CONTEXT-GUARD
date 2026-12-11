@@ -1,7 +1,7 @@
 import pytest
 
 from backend.analysis import DEMO_CLAIM, DEMO_PASSAGE
-from backend.config import MAX_CLAIM_CHARS
+from backend.config import MAX_CLAIM_CHARS, MAX_SOURCE_CHARS
 from backend import main
 from backend.modules import url_input
 
@@ -69,7 +69,9 @@ def test_url_fetch_error_leaves_history_empty(client, monkeypatch):
         raise url_input.UrlInputError(504, "The page fetch timed out.")
 
     monkeypatch.setattr(main, "fetch_page", unavailable)
-    assert client.post(URL_ROUTE, json=PAYLOAD).status_code == 504
+    failed = client.post(URL_ROUTE, json=PAYLOAD)
+    assert failed.status_code == 504
+    assert failed.json() == {"detail": "The page fetch timed out.", "error": {"code": "analysis_failure"}}
     assert client.post(TEXT_ROUTE, json={"claim": DEMO_CLAIM, "source_url": SOURCE}).status_code == 504
     assert client.get(HISTORY).json() == []
 
@@ -77,6 +79,8 @@ def test_url_fetch_error_leaves_history_empty(client, monkeypatch):
 def test_long_page_without_claim_extraction_requires_excerpt(client, monkeypatch):
     monkeypatch.setattr(main, "fetch_page", lambda url: url_input.FetchedPage(url, "a" * (MAX_CLAIM_CHARS + 1)))
     result = client.post(URL_ROUTE, json=PAYLOAD)
+    assert "no usable article headline" in result.json()["detail"]
+    assert result.json()["error"]["code"] == "analysis_failure"
     assert result.status_code == 422
     assert client.get(HISTORY).json() == []
 
@@ -135,7 +139,7 @@ def test_redirect_limit_returns_controlled_error(monkeypatch, public_dns):
 ])
 def test_empty_or_unusable_page_text_is_rejected(body):
     with pytest.raises(url_input.UrlInputError) as error:
-        url_input.extract_page_text(url_input.PageResponse(body, "text/html"))
+        url_input.parse_page(url_input.URL.validate_python(SUBMISSION), url_input.PageResponse(body, "text/html"))
     assert error.value.status_code == 422
 
 
@@ -170,7 +174,7 @@ def test_download_size_is_enforced_without_trusting_a_content_length(monkeypatch
 
 def test_plain_text_declared_charset_is_used():
     page = url_input.PageResponse("Caf\u00e9".encode("latin-1"), "text/plain", "latin-1")
-    assert url_input.extract_page_text(page) == "Caf\u00e9"
+    assert url_input.parse_page(url_input.URL.validate_python(SUBMISSION), page).text == "Caf\u00e9"
 
 
 def test_redirect_to_non_web_scheme_is_stopped(monkeypatch, public_dns):
@@ -208,3 +212,59 @@ def test_incomplete_page_is_not_analyzed_as_full_evidence():
     with pytest.raises(url_input.UrlInputError) as error:
         url_input.read_response(FakeConnection(), monotonic() + 5)
     assert error.value.status_code == 502
+
+
+@pytest.mark.parametrize("length", [MAX_CLAIM_CHARS + 1, MAX_SOURCE_CHARS + 1])
+def test_long_article_uses_visible_publisher_headline_and_saves_one_claim(client, monkeypatch, public_dns, length):
+    html = (
+        '<meta property="og:type" content="article"><meta property="og:title" content="Sharing title">'
+        '<body><nav><h1>Menu</h1></nav><h1 hidden>Subscribe</h1><h1>Trial results published today</h1>'
+        f'<article><p>{"a" * length}</p></article></body>'
+    )
+    monkeypatch.setattr(url_input, "download_page", lambda *args: url_input.PageResponse(html.encode(), "text/html"))
+    result = client.post(URL_ROUTE, json={"url": SUBMISSION})
+    assert result.status_code == 200
+    data = result.json()
+    [saved] = client.get(HISTORY).json()
+    assert data["analyzed_claim"] == data["extracted_claim"] == saved["claim"] == "Trial results published today"
+    assert data["submitted_url"] == SUBMISSION
+    assert data["status"] == "insufficient_evidence"
+    assert data["evidence_passages"] == []
+
+
+@pytest.mark.parametrize(("html", "expected"), [
+    ("<main><h1>Section</h1><article><h1>A measured change</h1></article></main>", "A measured change"),
+    ('<meta property="og:type" content="article"><meta property="og:title" content="Published finding"><main>Body</main>', "Published finding"),
+    ('<meta property="og:title" content="Home"><main>Contents</main>', None),
+    ("<main><h1>World</h1><article>Story one</article><article>Story two</article></main>", None),
+    ("<article><h1>First story</h1><h1>Second story</h1></article>", None),
+    (f"<article><h1>{'a' * (MAX_CLAIM_CHARS + 1)}</h1></article>", None),
+])
+def test_article_headings_are_scoped_and_bounded(html, expected):
+    page = url_input.parse_page(url_input.URL.validate_python(SUBMISSION), url_input.PageResponse(html.encode(), "text/html"))
+    assert page.headline == expected
+
+
+def test_overlong_evidence_article_is_not_replaced_by_its_headline(client, monkeypatch):
+    monkeypatch.setattr(main, "fetch_page", lambda url: url_input.FetchedPage(url, "x" * (MAX_SOURCE_CHARS + 1), DEMO_CLAIM))
+    response = client.post(TEXT_ROUTE, json={"claim": DEMO_CLAIM, "source_url": SOURCE})
+    assert response.status_code == 422
+    assert "evidence page contains too much text" in response.json()["detail"]
+    assert client.get(HISTORY).json() == []
+
+
+def test_upstream_http_failure_exposes_only_the_status(client, monkeypatch, public_dns):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from time import monotonic
+
+    reply = SimpleNamespace(status=403, reason="private provider text")
+    connection = SimpleNamespace(getresponse=lambda: nullcontext(reply))
+    monkeypatch.setattr(url_input, "download_page", lambda *args: url_input.read_response(connection, monotonic() + 5))
+    response = client.post(URL_ROUTE, json={"url": SUBMISSION})
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "The source website returned HTTP 403. ContextGuard could not read the page.",
+        "error": {"code": "analysis_failure"},
+    }
+    assert client.get(HISTORY).json() == []
