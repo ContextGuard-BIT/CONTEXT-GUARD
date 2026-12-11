@@ -46,13 +46,22 @@ export async function hasImageSignature(file) {
   }
 }
 
+export function submittedCharacterCount(value) {
+  return Array.from(value.trim()).length
+}
+
+function isReadableText(value) {
+  return value.isWellFormed() && !value.includes('\0') && /[^\s\p{Cc}\p{Cf}]/u.test(value)
+}
+
 export function validateAnalysisDraft(mode, draft, limits = analyzerLimits) {
   let content
   switch (mode) {
     case 'text':
     case 'headline':
       if (!draft[mode].trim()) content = mode === 'text' ? 'Enter the claim or excerpt you want to analyze.' : 'Enter a news headline.'
-      else if (draft[mode].length > limits[mode]) content = `Use ${limits[mode].toLocaleString()} characters or fewer.`
+      else if (!isReadableText(draft[mode])) content = 'Enter readable text without null or invalid characters.'
+      else if (submittedCharacterCount(draft[mode]) > limits[mode]) content = `Use ${limits[mode].toLocaleString()} characters or fewer.`
       break
     case 'url':
       content = validateWebUrl(draft.url, 'the content URL')
@@ -65,17 +74,19 @@ export function validateAnalysisDraft(mode, draft, limits = analyzerLimits) {
       content = 'Choose an input format.'
   }
   let source = ''
+  let passageError = ''
   if (draft.sourceMode === 'provided') {
     const passage = (draft.sourcePassage ?? '').trim()
     if (draft.sourceUrl.trim() || !passage) source = validateWebUrl(draft.sourceUrl, 'the original source URL or paste a source passage')
-    if (Array.from(passage).length > 30000) source = 'Use 30,000 characters or fewer for the source passage.'
+    if (passage && !isReadableText(passage)) passageError = 'Enter a readable source passage without null or invalid characters.'
+    else if (submittedCharacterCount(passage) > 30000) passageError = 'Use 30,000 characters or fewer for the source passage.'
   }
-  return { content: content || '', source }
+  return { content: content || '', source, passage: passageError }
 }
 
 export function prepareAnalysisRequest(mode, draft, limits = analyzerLimits) {
   const errors = validateAnalysisDraft(mode, draft, limits)
-  if (errors.content || errors.source) return null
+  if (errors.content || errors.source || errors.passage) return null
 
   const input = mode === 'image' ? { file: draft.file } : { content: draft[mode].trim() }
   const source = {}

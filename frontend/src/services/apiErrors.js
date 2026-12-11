@@ -41,13 +41,14 @@ const statusCodes = {
 }
 
 export class ApiError extends Error {
-  constructor(code, { status, retryAfterMs } = {}) {
+  constructor(code, { status, retryAfterMs, publicReason } = {}) {
     const safeCode = Object.hasOwn(errorMessages, code) ? code : 'http_error'
     super(errorMessages[safeCode])
     this.name = 'ApiError'
     this.code = safeCode
     this.status = status
     this.retryAfterMs = retryAfterMs
+    if (publicReason) this.publicReason = publicReason
   }
 }
 
@@ -66,5 +67,10 @@ export function knownServiceCode(value) {
 
 export function httpApiError(status, body, retryAfterMs) {
   const serviceCode = [400, 422, 500, 502, 503, 504].includes(status) ? knownServiceCode(body?.error?.code) : undefined
-  return new ApiError(serviceCode ?? statusCodes[status] ?? 'http_error', { status, retryAfterMs })
+  const detail = body?.detail
+  const publicReason = [413, 415, 422, 502, 503, 504].includes(status) &&
+    body?.error?.code === 'analysis_failure' && typeof detail === 'string' &&
+    detail.length <= 300 && !Array.from(detail).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
+    ? detail.trim() : undefined
+  return new ApiError(serviceCode ?? statusCodes[status] ?? 'http_error', { status, retryAfterMs, publicReason })
 }

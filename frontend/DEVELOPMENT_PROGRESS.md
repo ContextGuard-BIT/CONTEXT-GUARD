@@ -1,8 +1,20 @@
 # ContextGuard frontend development progress
 
+## Long article URL retest
+
+Chrome submitted the Hindu article URL through the React Analyze button. One click sent one POST to the URL endpoint, returned HTTP 200, and saved one history entry. The result showed the publisher’s headline and insufficient evidence. A second test with a nonstandard port displayed the specific backend reason and preserved the draft. All 93 frontend tests, lint, and the production build passed.
+
+This test used the local backend with long-article headline extraction. The published backend revision `f5ad694` predates that change. Reproducing the same article result requires a backend with the headline fallback.
+
 ## Local analyzer integration
 
 Connected the React analyzer to the synchronous FastAPI routes at backend revision `f5ad694`. Chrome verified one analysis POST and one new history row for text, headline, URL and screenshot input, plus duplicate-click and empty-form behavior. ML predictions and admin endpoints require separate integration. The earlier phase notes below describe the independent frontend baseline.
+
+### Analyzer regression checks, December 11, 2026
+
+The text and headline counters now use the trimmed Unicode code points sent to FastAPI. Invalid claim or passage text stays in the form, and a passage validation error focuses the passage field. The FastAPI response adapter checks each quotation against its selected passage and checks any supplied highlight against the quotation.
+
+The frontend suite passed 91 tests. The backend suite passed 130 tests with PostgreSQL and Tesseract. Live Chrome tests covered text, headline, URL, screenshot, duplicate click, and retry after a simulated connection failure. A separate injected incorrect source span verified the unsupported-response state and preservation of the draft.
 
 ## Status at handoff
 

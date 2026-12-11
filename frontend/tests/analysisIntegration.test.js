@@ -266,3 +266,28 @@ test('repeated local stops abort an in-flight submission once and preserve ambig
   assert.equal(changes[1].acceptanceUnknown, true)
   assert.equal(changes[1].recoverable, false)
 })
+
+
+test('analyzer retains the public page failure reason without suggesting a duplicate submission', async () => {
+  const detail = 'The source website returned HTTP 403. ContextGuard could not read the page.'
+  const { workflow } = recorder(mockedService(() => json({ detail, error: { code: 'analysis_failure' } }, { status: 502 })))
+  const state = await workflow.submit(request)
+  assert.equal(state.status, 'failed')
+  assert.equal(state.publicReason, detail)
+  assert.equal(state.acceptanceUnknown, false)
+})
+
+test('analyzer discards unmarked, malformed and excessively long error details', async () => {
+  for (const payload of [
+    { detail: 'private-error' },
+    { detail: 'private-error', error: { code: 'unknown' } },
+    { detail: ['private-error'], error: { code: 'analysis_failure' } },
+    { detail: 'line one\nprivate-error', error: { code: 'analysis_failure' } },
+    { detail: 'x'.repeat(301), error: { code: 'analysis_failure' } },
+  ]) {
+    const { workflow } = recorder(mockedService(() => json(payload, { status: 422 })))
+    const state = await workflow.submit(request)
+    assert.equal(state.errorCode, 'invalid_fields')
+    assert.equal(state.publicReason, undefined)
+  }
+})

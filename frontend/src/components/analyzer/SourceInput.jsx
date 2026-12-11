@@ -1,7 +1,7 @@
 import { Link2, Search } from 'lucide-react'
 import { FieldError } from './FieldError.jsx'
 
-export function SourceInput({ mode, url, passage, onPassageChange, error, onModeChange, onUrlChange, onUrlBlur }) {
+export function SourceInput({ mode, url, passage, onPassageChange, error, passageError, onModeChange, onUrlChange, onUrlBlur }) {
   return (
     <fieldset className="analyzer-source">
       <legend>Original source <span className="analyzer-hint">Optional</span></legend>
@@ -19,7 +19,8 @@ export function SourceInput({ mode, url, passage, onPassageChange, error, onMode
       {mode === 'provided' && (
         <div className="analyzer-field analyzer-source-url">
           <label htmlFor="source-passage">Source passage</label>
-          <textarea id="source-passage" rows={3} value={passage} onChange={(event) => onPassageChange(event.target.value)} aria-describedby={error ? 'source-url-error' : undefined} />
+          <textarea id="source-passage" rows={3} value={passage} onChange={(event) => onPassageChange(event.target.value)} aria-invalid={Boolean(passageError)} aria-describedby={passageError ? 'source-passage-error' : undefined} />
+          <FieldError id="source-passage-error" message={passageError} />
           <label htmlFor="source-url">Original source URL</label>
           <p className="analyzer-hint" id="source-url-hint">Enter the source of the original wording, or leave this blank when pasting a passage.</p>
           <input id="source-url" type="url" autoComplete="off" placeholder="https://…" value={url} aria-invalid={Boolean(error)} aria-describedby={`source-url-hint${error ? ' source-url-error' : ''}`} onChange={(event) => onUrlChange(event.target.value)} onBlur={onUrlBlur} />

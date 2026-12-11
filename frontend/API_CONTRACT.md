@@ -2,7 +2,7 @@
 
 ## Integration status
 
-The local analyzer uses FastAPI revision `f5ad694`. Set the public base to `http://127.0.0.1:8000`. The optional connection check calls `GET /health`.
+The local analyzer uses the FastAPI endpoints below. Set the public base to `http://127.0.0.1:8000`. The optional connection check calls `GET /health`.
 
 | Input | Single submission | Payload |
 |---|---|---|
@@ -11,6 +11,8 @@ The local analyzer uses FastAPI revision `f5ad694`. Set the public base to `http
 | Screenshot | `POST /api/analyze/image` | Multipart file named `image` |
 
 Each accepts optional `source_passage` and `source_url`. HTTP 200 contains the final verdict. The results page reads it from the current React session. It preserves missing scores and confidence, labels demo output, and uses local display keys for passages. FastAPI returns offsets in Unicode code points. The adapter converts them to UTF-16 for browser highlighting.
+
+URL results include `extracted_claim` and `analyzed_claim`. Long articles can use the publisher’s headline when no claim extractor is configured. Submission of an article alone does not supply independent evidence. For handled URL or adapter failures, FastAPI returns a short public `detail` string with `error.code` set to `analysis_failure`. The analyzer displays that reason and retains the draft.
 
 The sections below describe the earlier proposal. Polling, server-side cancellation, result lookup and administrative routes remain outside the local analyzer integration. [Backend integration handoff](BACKEND_INTEGRATION_HANDOFF.md)
 

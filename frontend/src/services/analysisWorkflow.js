@@ -48,13 +48,14 @@ export function createAnalysisWorkflow(service, onChange, pollingOptions) {
         : await waitForAnalysis(service, firstState.id, { ...pollingOptions, signal, onUpdate: publish })
       return publish(terminal)
     } catch (error) {
-      const { code } = normalizeApiError(error)
+      const { code, publicReason } = normalizeApiError(error)
       return publish({
         status: code === 'not_configured' ? 'unavailable' : 'failed',
         id: current.id,
         errorCode: code,
+        ...(publicReason ? { publicReason } : {}),
         recoverable: Boolean(current.id && canResumeAnalysis(code)),
-        acceptanceUnknown: !current.id && current.startingWithPost && (canResumeAnalysis(code) || ambiguousSubmissionCodes.has(code)),
+        acceptanceUnknown: !publicReason && !current.id && current.startingWithPost && (canResumeAnalysis(code) || ambiguousSubmissionCodes.has(code)),
       })
     } finally {
       if (active === current) active = undefined

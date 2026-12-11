@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
 import { Clipboard, FlaskConical, X } from 'lucide-react'
 import { educationalClaims } from '../../constants/analyzer.js'
+import { submittedCharacterCount } from '../../schemas/analysisRequest.js'
 import { FieldError } from './FieldError.jsx'
 
 export function CountedTextField({ mode, value, limit, error, onChange, onBlur }) {
   const fieldRef = useRef(null)
   const [clipboardMessage, setClipboardMessage] = useState('')
+  const characters = submittedCharacterCount(value)
   const multiline = mode === 'text'
   const Field = multiline ? 'textarea' : 'input'
 
@@ -63,7 +65,7 @@ export function CountedTextField({ mode, value, limit, error, onChange, onBlur }
           {multiline && <button type="button" className="analyzer-small-button" onClick={pasteFromClipboard}><Clipboard size={15} aria-hidden="true" /> Paste</button>}
           <button type="button" className="analyzer-small-button" disabled={!value} onClick={() => replaceContent('')}><X size={15} aria-hidden="true" /> Clear</button>
         </div>
-        <span id="content-count" className={value.length > limit ? 'analyzer-error' : 'analyzer-hint'}>{value.length.toLocaleString()} / {limit.toLocaleString()} characters</span>
+        <span id="content-count" className={characters > limit ? 'analyzer-error' : 'analyzer-hint'}>{characters.toLocaleString()} / {limit.toLocaleString()} characters</span>
       </div>
       <FieldError id="content-error" message={error} />
       <p className="analyzer-hint" role="status">{clipboardMessage}</p>

@@ -36,7 +36,8 @@ export function AnalyzerForm({ example }) {
   const submitting = pendingStates.has(submission.status)
   const contentError = (touched[mode] || draft[mode]) ? errors.content : ''
   const sourceError = (touched.source || draft.sourceUrl) ? errors.source : ''
-  const statusMessage = submission.errorCode ? apiErrorMessage(submission.errorCode)
+  const passageError = (touched.source || draft.sourcePassage) ? errors.passage : ''
+  const statusMessage = submission.errorCode ? (submission.publicReason ?? apiErrorMessage(submission.errorCode))
     : submission.status === 'failed' ? 'The analysis failed. Your draft is still available.'
       : submission.status === 'cancelled' ? 'The analysis service confirmed cancellation.' : ''
 
@@ -87,7 +88,7 @@ export function AnalyzerForm({ example }) {
     } else {
       const form = event.currentTarget
       const contentId = mode === 'url' ? 'content-url' : mode === 'image' ? 'claim-image-browse' : `claim-${mode}`
-      const invalidId = errors.content ? contentId : 'source-url'
+      const invalidId = errors.content ? contentId : errors.passage ? 'source-passage' : 'source-url'
       requestAnimationFrame(() => form.querySelector(`#${invalidId}`)?.focus())
     }
   }
@@ -106,7 +107,7 @@ export function AnalyzerForm({ example }) {
             <CountedTextField mode={mode} value={draft[mode]} limit={configuredAnalysisLimits[mode]} error={contentError} onChange={(value) => updateDraft(mode, value)} onBlur={() => markTouched(mode)} />
           )}
         </InputTabs>
-        <SourceInput mode={draft.sourceMode} url={draft.sourceUrl} passage={draft.sourcePassage} onPassageChange={(value) => updateDraft('sourcePassage', value)} error={sourceError} onModeChange={(value) => updateDraft('sourceMode', value)} onUrlChange={(value) => updateDraft('sourceUrl', value)} onUrlBlur={() => markTouched('source')} />
+        <SourceInput mode={draft.sourceMode} url={draft.sourceUrl} passage={draft.sourcePassage} onPassageChange={(value) => updateDraft('sourcePassage', value)} error={sourceError} passageError={passageError} onModeChange={(value) => updateDraft('sourceMode', value)} onUrlChange={(value) => updateDraft('sourceUrl', value)} onUrlBlur={() => markTouched('source')} />
       </fieldset>
       <div className="analyzer-submit">
         <div className="analyzer-submit-actions">

@@ -128,6 +128,11 @@ try {
       assert.equal(await read('document.querySelectorAll("h1").length'), 1, path)
       for (const width of widths) {
         await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+        // Let viewport media queries and ResizeObserver callbacks run before measuring the layout.
+        await send('Runtime.evaluate', {
+          expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+          awaitPromise: true,
+        })
         assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true, `${path} ${theme} ${width}px`)
         if (path === '/dev/admin/sources' && [320, 1440].includes(width)) {
           const labelsStayTogether = await read(`(() => {
@@ -163,6 +168,24 @@ try {
   assert.equal(await read('document.documentElement.dataset.theme'), 'dark')
 
   await navigate(4173, '/analyze', 'Analyze a claim')
+  // The browser's counter and field errors should match the live FastAPI contract.
+  async function setTextarea(selector, value) {
+    await read(`(() => {
+      const field = document.querySelector(${JSON.stringify(selector)})
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(value)})
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+  }
+  await setTextarea('#claim-text', '🌱'.repeat(4000))
+  assert.equal(await read("document.querySelector('#claim-text').getAttribute('aria-invalid')"), 'false')
+  assert.equal(await read("document.querySelector('#content-count').textContent"), await read("(4000).toLocaleString() + ' / ' + (4000).toLocaleString() + ' characters'"))
+  await click('input[value="provided"]')
+  await setTextarea('#source-passage', 'x'.repeat(30001))
+  await click('.analyzer-submit-button')
+  await waitFor(() => read("document.activeElement?.id === 'source-passage'"), 'focus on invalid passage')
+  assert.equal(await read("document.querySelector('#source-passage').getAttribute('aria-invalid')"), 'true')
+  assert.equal(await read("document.querySelector('#source-url').getAttribute('aria-invalid')"), 'false')
+  await click('input[value="automatic"]')
   await read(`(() => {
     const field = document.querySelector('#claim-text')
     const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set

@@ -68,7 +68,7 @@ test('validates only the active Unicode or multiline draft, using the form count
   const text = 'Été 🌱\n“Claim” & notes <text>'
   const headline = 'Data & context — édition 🧪'
   const inputs = draft({ text: `  ${text}\n`, headline })
-  const limits = { ...analyzerLimits, text: inputs.text.length, headline: headline.length }
+  const limits = { ...analyzerLimits, text: Array.from(text).length, headline: Array.from(headline).length }
   assert.deepEqual(prepareAnalysisRequest('text', inputs, limits), { input_type: 'text', content: text })
   assert.deepEqual(prepareAnalysisRequest('headline', inputs, limits), { input_type: 'headline', content: headline })
   assert.equal(prepareAnalysisRequest('text', inputs, { ...limits, text: limits.text - 1 }), null)
@@ -103,4 +103,31 @@ test('prepares an image request only after the preview has been validated', () =
   })
   assert.equal(prepareAnalysisRequest('image', { ...inputs, fileReady: false }), null)
   assert.equal(prepareAnalysisRequest('image', { ...inputs, file: null }), null)
+})
+
+for (const mode of ['text', 'headline']) {
+  test(`${mode} counts trimmed Unicode code points at the API limit`, () => {
+    const value = '🌱'.repeat(4000)
+    const limits = { ...analyzerLimits, [mode]: 4000 }
+    assert.equal(prepareAnalysisRequest(mode, draft({ [mode]: ' ' + value + '\n' }), limits)?.content, value)
+    assert.equal(prepareAnalysisRequest(mode, draft({ [mode]: value + 'x' }), limits), null)
+  })
+}
+
+test('validates visible claim and passage text without rejecting joined emoji or mixed scripts', () => {
+  for (const value of ['\u200b\u200d', 'a\0b', '\ud800']) {
+    assert.equal(prepareAnalysisRequest('text', draft({ text: value })), null)
+    assert.equal(prepareAnalysisRequest('text', draft({ text: 'Claim', sourceMode: 'provided', sourcePassage: value })), null)
+  }
+  assert.ok(prepareAnalysisRequest('text', draft({ text: 'ಬೆಂಗಳೂರು 👩‍💻' })))
+})
+
+test('reports a passage error on the passage field and ignores hidden manual source drafts', () => {
+  const fields = { text: 'Claim', sourceMode: 'provided', sourcePassage: '🌱'.repeat(30000) }
+  assert.ok(prepareAnalysisRequest('text', draft(fields)))
+  const over = { ...fields, sourcePassage: fields.sourcePassage + '🌱' }
+  const errors = validateAnalysisDraft('text', draft(over))
+  assert.match(errors.passage, /30,000/)
+  assert.equal(errors.source, '')
+  assert.deepEqual(prepareAnalysisRequest('text', draft({ ...over, sourceMode: 'automatic' })), { input_type: 'text', content: 'Claim' })
 })

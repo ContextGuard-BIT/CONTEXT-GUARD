@@ -7,10 +7,11 @@ const categories = {
 }
 
 function highlight(text, range, field, evidenceId) {
-  if (!range || typeof text !== 'string') return undefined
+  if (range == null) return undefined
+  if (typeof text !== 'string') throw new Error('Missing highlight text')
   const points = Array.from(text)
   const { start, end } = range
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > points.length) return undefined
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > points.length) throw new Error('Invalid highlight range')
   const fragment = points.slice(start, end).join('')
   const offset = points.slice(0, start).join('').length
   return { field, evidence_id: evidenceId, fragment, start: offset, end: offset + fragment.length }
@@ -19,6 +20,7 @@ function highlight(text, range, field, evidenceId) {
 export function adaptFastApiResult(data, request) {
   if (!isRecord(data) || !['classified', 'insufficient_evidence', 'conflicting_evidence'].includes(data.status) ||
       typeof data.analyzed_claim !== 'string' || !data.analyzed_claim.trim() || !Array.isArray(data.evidence_passages) ||
+      !data.evidence_passages.every(item => isRecord(item) && typeof item.passage === 'string' && item.passage.trim()) ||
       typeof data.explanation !== 'string' || (data.status === 'classified' && !Object.hasOwn(categories, data.label))) {
     throw new Error('Invalid analysis response')
   }
@@ -27,10 +29,19 @@ export function adaptFastApiResult(data, request) {
     evidence_id: `passage-${index + 1}`, title: item.title, passage: item.passage, url: item.source_url,
   }))
   const selected = Number.isInteger(data.evidence_index) ? evidence[data.evidence_index] : undefined
+  if (data.evidence != null) {
+    if (typeof data.evidence !== 'string' || !data.evidence.trim() || !selected?.passage.includes(data.evidence)) {
+      throw new Error('Evidence must occur in the selected passage')
+    }
+  } else if (data.status === 'classified' || data.evidence_index != null || data.source_span != null) {
+    throw new Error('Missing quoted evidence')
+  }
+  const sourceHighlight = highlight(selected?.passage, data.source_span, 'passage', selected?.evidence_id)
+  if (sourceHighlight && sourceHighlight.fragment !== data.evidence) throw new Error('Source highlight and evidence disagree')
   const evidenceIds = selected ? [selected.evidence_id] : []
   const spans = [
     highlight(data.analyzed_claim, data.claim_span, 'claim_text', selected?.evidence_id),
-    highlight(selected?.passage, data.source_span, 'passage', selected?.evidence_id),
+    sourceHighlight,
   ].filter(Boolean)
   return {
     input_type: request.input_type, submitted_content: request.content ?? request.file?.name,

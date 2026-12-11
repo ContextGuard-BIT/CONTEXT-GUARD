@@ -46,3 +46,23 @@ test('sends only FastAPI field names, including the optional source passage and 
   assert.deepEqual([...body.keys()], ['image', 'source_url', 'source_passage'])
   assert.equal(body.get('image'), file)
 })
+
+for (const [name, changes] of [
+  ['missing classified quote', { evidence: null, evidence_index: null, source_span: null }],
+  ['missing passage', { evidence_passages: [{ title: 'Only a title' }] }],
+  ['nonexistent selected passage', { evidence_index: 3 }],
+  ['quote from a different passage', { evidence: 'a different quote', source_span: null }],
+  ['highlight selects different words', { source_span: { start: 0, end: 1 } }],
+  ['explicit invalid highlight', { source_span: { start: 6, end: 10 } }],
+]) {
+  test(`rejects a malformed live result with ${name}`, () => {
+    assert.throws(() => adaptFastApiResult({ ...payload, ...changes }, request))
+  })
+}
+
+test('accepts an exact repeated quote with no supplied position', () => {
+  const adapted = adaptFastApiResult({ ...payload, evidence_passages: [{ passage: 'grew grew' }], source_span: null }, request)
+  const verdict = decodeAnalysisResponse(adapted).result.claims[0].verdict
+  assert.equal(verdict.sourceFragment, 'grew')
+  assert.ok(!verdict.spans.some(span => span.field === 'passage'))
+})
