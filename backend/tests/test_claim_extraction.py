@@ -28,7 +28,7 @@ def wire(monkeypatch, setting, function):
 def test_long_url_runs_claim_extraction_before_retrieval(client, monkeypatch):
     long_page = f"{DEMO_CLAIM} " + "Unrelated background. " * 300
     assert len(long_page) > MAX_CLAIM_CHARS
-    monkeypatch.setattr(main, "fetch_page", lambda url: url_input.FetchedPage(url, long_page))
+    monkeypatch.setattr(main, "fetch_page", lambda url: url_input.FetchedPage(url, long_page, "Different publisher headline"))
 
     async def extractor(raw):
         assert raw == long_page.strip()
