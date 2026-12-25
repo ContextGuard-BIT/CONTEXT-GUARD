@@ -29,9 +29,9 @@ Open [Swagger](http://127.0.0.1:8000/docs). Submit the prefilled example in `POS
 
 `url` on the URL endpoint identifies the page containing the claim. `source_url` identifies an evidence page. The backend fetches it if no evidence passage was pasted. Pasted evidence takes priority. If both evidence inputs are omitted, the configured retriever can look for evidence. Redirected URLs use the final page URL in the result and history.
 
-The URL reader accepts public HTTP(S) HTML and plain-text pages on standard ports. It validates destinations and redirects, verifies TLS, and bounds the response size and time. For a large article without a configured extractor, paste the main claim instead. Pages that require an interactive browser can be submitted as pasted text or screenshots.
+The URL reader accepts public HTTP(S) HTML and plain-text pages on standard ports. It validates destinations and redirects, verifies TLS, and bounds the response size and time. For an article longer than 4,000 characters, the backend can use the publisher’s main heading, or its article sharing title if the heading is unavailable. A configured claim extractor gets the article text up to 30,000 characters. Above that limit only a usable headline is submitted for extraction. When neither route can identify a claim, the API returns an actionable reason. Pages that require an interactive browser can be submitted as pasted text or screenshots.
 
-Pasted claims are limited to 4,000 characters and source passages or page text to 30,000. Screenshots accept still PNG, JPEG, and WebP up to 5 MiB and 12 megapixels. OCR corrects orientation and flattens transparency before recognition. Blank source inputs are treated as missing. A valid inconclusive result is HTTP 200 with a null label and score.
+Pasted claims are limited to 4,000 characters and evidence passages to 30,000. Screenshots accept still PNG, JPEG, and WebP up to 5 MiB and 12 megapixels. OCR corrects orientation and flattens transparency before recognition. Blank source inputs are treated as missing. A valid inconclusive result is HTTP 200 with a null label and score.
 
 ## Connect the team's Python modules
 
